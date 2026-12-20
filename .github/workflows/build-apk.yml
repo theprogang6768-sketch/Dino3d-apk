@@ -21,6 +21,12 @@ jobs:
           java-version: 21
 
       - uses: android-actions/setup-android@v3
+        with:
+          disable-licenses: true
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | sdkmanager --licenses || true
 
       - run: npm install
 
