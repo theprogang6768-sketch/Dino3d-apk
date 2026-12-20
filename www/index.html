@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Dino 3D</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; touch-action: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #e8c99b; font-family: system-ui, sans-serif; }
+    #hud {
+      position: fixed; top: 14px; left: 14px; right: 14px; z-index: 10;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; pointer-events: none;
+    }
+    .panel {
+      background: rgba(255, 248, 235, 0.88); color: #2d1e12; padding: 8px 12px;
+      border-radius: 10px; font-weight: 700; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+    }
+    .controls { display: flex; gap: 8px; pointer-events: auto; }
+    button {
+      border: 0; border-radius: 10px; padding: 9px 12px; font-weight: 700; font-size: 13px;
+      background: #c96a2b; color: #fff; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+    }
+    button.secondary { background: #3b2d22; }
+    #overlay {
+      position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+      background: rgba(24, 16, 10, 0.45); z-index: 20;
+    }
+    #overlay.show { display: flex; }
+    #card {
+      background: #fff8eb; color: #2d1e12; padding: 24px; border-radius: 16px; text-align: center;
+      width: min(90vw, 340px); box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+    }
+    #card h2 { margin-bottom: 8px; }
+    #card p { margin-bottom: 16px; font-size: 14px; opacity: 0.85; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="panel">
+      <span id="score">0</span> pts · <span id="speed">1.0x</span>
+    </div>
+    <div class="controls">
+      <button id="boostBtn" type="button">+Speed</button>
+      <button id="resetSpeedBtn" class="secondary" type="button">Reset Speed</button>
+    </div>
+  </div>
+
+  <div id="overlay">
+    <div id="card">
+      <h2>Game Over</h2>
+      <p id="finalScore">Score: 0</p>
+      <button id="restartBtn" type="button">Run Again</button>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script>
+    const DEFAULT_SPEED = 18;
+    const BASE_GRAVITY = -64;
+    const JUMP_VELOCITY = 23;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xefd3a6);
+    scene.fog = new THREE.FogExp2(0xefd3a6, 0.011);
+
+    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 260);
+    camera.position.set(-7, 5.2, 10.5);
+    camera.lookAt(6, 2.2, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xfff4dc, 0xb8864b, 1.15));
+    const sun = new THREE.DirectionalLight(0xfff0cc, 1.3);
+    sun.position.set(18, 28, 14);
+    scene.add(sun);
+
+    // Desert ground
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(360, 40),
+      new THREE.MeshStandardMaterial({ color: 0xd9a76a, roughness: 0.95 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(90, 0, 0);
+    scene.add(ground);
+
+    // Distant mesas / mountains
+    const mesaMat = new THREE.MeshStandardMaterial({ color: 0xc47d4e, roughness: 1 });
+    const mesas = [];
+    for (let i = 0; i < 14; i++) {
+      const h = 5 + (i % 4) * 3.5;
+      const mesh = new THREE.Mesh(new THREE.ConeGeometry(8 + (i % 3) * 4, h, 5), mesaMat);
+      mesh.position.set(-40 + i * 24, h / 2 - 0.5, -24 - (i % 2) * 10);
+      scene.add(mesh);
+      mesas.push(mesh);
+    }
+
+    // Voxel T-Rex
+    const dino = new THREE.Group();
+    const dinoMat = new THREE.MeshStandardMaterial({ color: 0x3d6b4f, roughness: 0.75 });
+    const parts = [
+      [0, 1.5, 0, 1.6, 1.2, 1.2],     // torso
+      [0.9, 2.5, 0, 1.1, 1.0, 1.0],     // head
+      [-1.2, 1.6, 0, 1.2, 0.7, 0.7],    // tail
+      [0.8, 1.15, 0.55, 0.35, 0.45, 0.25],
+      [0.8, 1.15, -0.55, 0.35, 0.45, 0.25]
+    ];
+    for (const [x, y, z, w, h, d] of parts) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), dinoMat);
+      m.position.set(x, y, z);
+      dino.add(m);
+    }
+    dino.position.set(0, 0, 0);
+    scene.add(dino);
+
+    // Warp lines for high speeds
+    const warpGroup = new THREE.Group();
+    const warpMat = new THREE.MeshBasicMaterial({ color: 0xfff8e7, transparent: true, opacity: 0.55 });
+    const warpLines = [];
+    for (let i = 0; i < 28; i++) {
+      const line = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.06, 0.06), warpMat);
+      line.position.set(Math.random() * 80 - 10, 1 + Math.random() * 8, (Math.random() - 0.5) * 14);
+      warpGroup.add(line);
+      warpLines.push(line);
+    }
+    scene.add(warpGroup);
+
+    // Obstacles
+    const obstacles = [];
+    const obsGeo = new THREE.BoxGeometry(1.1, 2.1, 1.1);
+    const obsMat = new THREE.MeshStandardMaterial({ color: 0x2f6f44, roughness: 0.85 });
+    let nextSpawnX = 36;
+
+    function spawnObstacle() {
+      const mesh = new THREE.Mesh(obsGeo, obsMat);
+      const scaleY = 0.75 + Math.random() * 0.9;
+      mesh.scale.set(1, scaleY, 1);
+      mesh.position.set(nextSpawnX, (2.1 * scaleY) / 2, 0);
+      scene.add(mesh);
+      obstacles.push({ mesh, halfW: 0.55, halfH: (2.1 * scaleY) / 2 });
+      nextSpawnX += 16 + Math.random() * 16;
+    }
+    for (let i = 0; i < 6; i++) spawnObstacle();
+
+    let speed = DEFAULT_SPEED;
+    let speedMultiplier = 1;
+    let vy = 0;
+    let grounded = true;
+    let score = 0;
+    let dead = false;
+    let lastTime = performance.now();
+
+    const scoreEl = document.getElementById('score');
+    const speedEl = document.getElementById('speed');
+    const overlayEl = document.getElementById('overlay');
+    const finalScoreEl = document.getElementById('finalScore');
+
+    function jump() {
+      if (dead) return;
+      if (grounded) {
+        vy = JUMP_VELOCITY * Math.max(1, Math.min(speedMultiplier, 2.2));
+        grounded = false;
+      }
+    }
+
+    function resetGame() {
+      dead = false;
+      score = 0;
+      vy = 0;
+      grounded = true;
+      dino.position.y = 0;
+      nextSpawnX = 34;
+      for (const o of obstacles) {
+        o.mesh.position.x = nextSpawnX;
+        nextSpawnX += 16 + Math.random() * 16;
+      }
+      overlayEl.classList.remove('show');
+      lastTime = performance.now();
+    }
+
+    addEventListener('keydown', (e) => { if (e.code === 'Space' || e.code === 'ArrowUp') jump(); });
+    renderer.domElement.addEventListener('pointerdown', jump);
+    document.getElementById('boostBtn').addEventListener('click', () => {
+      speedMultiplier = Number.isFinite(speedMultiplier) ? speedMultiplier * 1.5 : Infinity;
+      speed = speedMultiplier * DEFAULT_SPEED;
+    });
+    document.getElementById('resetSpeedBtn').addEventListener('click', () => {
+      speedMultiplier = 1;
+      speed = DEFAULT_SPEED;
+    });
+    document.getElementById('restartBtn').addEventListener('click', resetGame);
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    function checkHit(obsX, obsHalfW, obsHalfH) {
+      const dx = Math.abs(dino.position.x - obsX);
+      const dinoCenterY = dino.position.y + 1.4;
+      const dy = Math.abs(dinoCenterY - obsHalfH);
+      return dx < (0.85 + obsHalfW) && dy < (1.2 + obsHalfH);
+    }
+
+    function loop(now) {
+      requestAnimationFrame(loop);
+      const rawDt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      if (!dead) {
+        if (Number.isFinite(speedMultiplier)) {
+          speedMultiplier += rawDt * 0.04;
+          speed = speedMultiplier * DEFAULT_SPEED;
+        }
+
+        const steps = Math.min(16, Math.max(1, Math.ceil((speed * rawDt) / 2.5)));
+        const stepDt = rawDt / steps;
+        const effectiveMove = Number.isFinite(speed) ? speed * stepDt : 14;
+
+        for (let s = 0; s < steps; s++) {
+          vy += BASE_GRAVITY * stepDt;
+          dino.position.y += vy * stepDt;
+          if (dino.position.y <= 0) {
+            dino.position.y = 0;
+            vy = 0;
+            grounded = true;
+          }
+
+          for (const o of obstacles) {
+            o.mesh.position.x -= effectiveMove;
+            if (checkHit(o.mesh.position.x, o.halfW, o.halfH)) {
+              dead = true;
+              finalScoreEl.textContent = 'Score: ' + Math.floor(score);
+              overlayEl.classList.add('show');
+              break;
+            }
+          }
+          if (dead) break;
+        }
+
+        let maxX = 0;
+        for (const o of obstacles) if (o.mesh.position.x > maxX) maxX = o.mesh.position.x;
+        for (const o of obstacles) {
+          if (o.mesh.position.x < -18) {
+            maxX += 16 + Math.random() * 18;
+            o.mesh.position.x = maxX;
+          }
+        }
+
+        for (const m of mesas) {
+          m.position.x -= (Number.isFinite(speed) ? Math.min(speed, 60) : 60) * rawDt * 0.15;
+          if (m.position.x < -65) m.position.x += 330;
+        }
+
+        const warpActive = !Number.isFinite(speedMultiplier) || speedMultiplier > 2.5;
+        warpGroup.visible = warpActive;
+        if (warpActive) {
+          for (const l of warpLines) {
+            l.position.x -= 95 * rawDt;
+            if (l.position.x < -25) l.position.x = 75;
+          }
+        }
+
+        score += rawDt * 12 * (Number.isFinite(speedMultiplier) ? speedMultiplier : 999);
+        scoreEl.textContent = Math.floor(score);
+        speedEl.textContent = Number.isFinite(speedMultiplier) ? speedMultiplier.toFixed(1) + 'x' : '∞';
+      }
+
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
